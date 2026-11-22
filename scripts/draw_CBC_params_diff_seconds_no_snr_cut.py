@@ -25,9 +25,9 @@ version = "v100"
 #version = "v81"
 #version = "v90"
 output_path = f"./parameter_sampling_train/{version}"
-data_hyper = np.load(f"./joint_hyperparams_train/{version}/joint_hyperparams_train_{version}.npz")
 start = 0
-hyper_number = 300000
+hyper_number = 1
+#hyper_number = 300000
 num_frames = 1
 max_attempts = 200
 
@@ -237,6 +237,7 @@ def run_parameter_sampling_seconds_no_snr_cut(
 
 
 if __name__ == "__main__":
+    data_hyper = np.load(f"./joint_hyperparams_train/{version}/joint_hyperparams_train_{version}.npz")
     total_duration_seconds = num_frames * FRAME_DURATION_SECONDS
 
     print(f"Frame duration: {FRAME_DURATION_SECONDS} s")

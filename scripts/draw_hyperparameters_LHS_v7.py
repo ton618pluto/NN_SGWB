@@ -116,7 +116,8 @@ def save_joint_hyperparameters(output_path, n_samples=100, seed=42):
 
 if __name__ == "__main__":
 #    n_samples = 200000
-    n_samples = 300000
+#    n_samples = 300000
+    n_samples = 10
     seed = 42
 #    version = "v70"
 #    version = "v71"

@@ -1,0 +1,24 @@
+denoised_2048s_active_postmix_a008_b15_job2651、denoised_2048s_active_postmix_a008_b15_job2675、denoised_2048s_active_postmix_newa020_b15_job2651
+前三个文件夹是降噪后的数据文件
+
+重新预测需要先进行模型预测，然后后处理
+模型预测
+python -u sgwb_time_denoise.py --mode predict_job \
+      --checkpoint ./best.pt \
+      --mixed-dir ./Noise_Plus_CBC \
+      --clean-dir ./Pure_CBC_SNR \
+      --asd-file ./O4_mock.txt \
+      --predict-job 2651 \
+      --segment-sec 2048 \
+      --hop-sec 2048 \
+      --fmin 20 --fmax 512 \
+      --out-dir ./runs/denoised_2048s_partial_signal_alpha010_nooverlap_job2651
+
+后处理
+python -u postprocess_mix_prediction.py \
+  --job 2651 \
+  --pred-npz /data2/hxx/runs/denoised_2048s_partial_signal_alpha010_nooverlap_job2651/denoised_job002651_raw_bandlimited.npz \
+  --mixed-dir /data2/hxx/Noise_Plus_CBC \
+  --alpha-mixed 0.2 \
+  --beta-pred 1.5 \
+  --out-dir /data2/hxx/runs/denoised_2048s_active_postmix_a005_b10_job2651
