@@ -1,6 +1,7 @@
 """Select one loud CBC from v100, write 2048s signal and signal+existing noise."""
 import csv
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -19,28 +20,50 @@ MINIMUM_FREQUENCY = 10.0  # Hz
 REFERENCE_FREQUENCY = 25.0  # Hz
 WAVEFORM_APPROXIMANT = 'IMRPhenomXAS'
 DURATION = 2048
+MAX_NETWORK_SNR = 12.0
+SNR_FREQUENCY_POINTS = 1000
 # 采样率和起始时间自动读取已有噪声文件。
 # ============================================================
 
 FIELDS = 'tc m1 m2 z dL ra dec psi phi_c iota'.split()
 
 
-def optimal_snr(signal, asd, fmin):
-    # GWpy's one-sided full-length rectangular periodogram is
-    # P_h=2|h_tilde|^2/T, so rho^2=4*df*sum(|h_tilde|^2/S)=2*sum(P_h/S).
-    power = signal.psd(fftlength=DURATION, overlap=0, window='boxcar',
-                       method='welch', detrend=False)
-    f = power.frequencies.value
-    # Outside the supplied ASD support Bilby uses infinite PSD (zero weight).
-    use = ((f >= max(fmin, asd[0, 0])) & (f <= asd[-1, 0])
-           & (f < signal.sample_rate.value / 2))
-    if not use.any():
-        raise ValueError('ASD has no overlap with the SNR band')
-    # Interpolate PSD, matching Bilby's PowerSpectralDensity convention.
-    rho2 = 2 * np.sum(power.value[use] / np.interp(f[use], asd[:, 0], asd[:, 1] ** 2))
-    if not np.isfinite(rho2) or rho2 < 0:
-        raise ValueError('Invalid SNR')
-    return float(np.sqrt(rho2))
+def build_snr_network(fmin, fmax):
+    # Use the repository-local GWFAST, as calculate_frame_event_snrs_gwfast.py does.
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from gwfast import gwfastGlobals as glob
+    from gwfast.network import DetNet
+    from gwfast.signal import GWSignal
+    from gwfast.waveforms import LAL_WF
+    waveform = LAL_WF(WAVEFORM_APPROXIMANT, fRef=REFERENCE_FREQUENCY)
+    signals = {}
+    for name in ('H1', 'L1'):
+        d = glob.detectors[name]
+        signals[name] = GWSignal(
+            waveform, psd_path=str(ASD_FILE), detector_shape=d['shape'],
+            det_lat=d['lat'], det_long=d['long'], det_xax=d['xax'],
+            verbose=False, is_ASD=True, useEarthMotion=False,
+            fmin=fmin, fmax=fmax, IntTablePath=None)
+    return DetNet(signals, verbose=False)
+
+
+def frequency_domain_snrs(network, parameters):
+    from gwfast import gwfastUtils as utils
+    p = parameters
+    m1, m2 = p['mass_1'], p['mass_2']
+    values = dict(Mc=(m1*m2)**.6/(m1+m2)**.2, eta=m1*m2/(m1+m2)**2,
+                  dL=p['luminosity_distance']/1000., theta=np.pi/2-p['dec'],
+                  phi=p['ra'], iota=p['theta_jn'], psi=p['psi'],
+                  tcoal=float(np.asarray(utils.GPSt_to_GMST_alt(p['geocent_time']))),
+                  Phicoal=p['phase'], chi1z=0., chi2z=0.)
+    result = network.SNR({k: np.atleast_1d(v) for k, v in values.items()},
+                         res=SNR_FREQUENCY_POINTS, return_all=True)
+    snrs = {name: float(np.asarray(result[key]).reshape(-1)[0])
+            for name, key in [('snr_H1', 'H1'), ('snr_L1', 'L1'), ('snr_network', 'net')]}
+    if not all(np.isfinite(v) and v >= 0 for v in snrs.values()):
+        raise ValueError('Invalid GWFAST SNR')
+    return snrs
 
 
 def run_population(population, provenance=None):
@@ -62,10 +85,17 @@ def run_population(population, provenance=None):
             raise ValueError(f'{d}: noise must be finite, aligned and exactly 2048s')
     if MINIMUM_FREQUENCY >= fs / 2:
         raise ValueError('Minimum frequency must be below noise Nyquist frequency')
+    if not np.isfinite(MAX_NETWORK_SNR) or MAX_NETWORK_SNR <= 0 or SNR_FREQUENCY_POINTS < 10:
+        raise ValueError('Require positive finite MAX_NETWORK_SNR and at least 10 frequency points')
     asd = np.loadtxt(ASD_FILE)
     if (asd.ndim != 2 or asd.shape[1] != 2 or len(asd) < 2 or not np.isfinite(asd).all()
             or np.any(np.diff(asd[:, 0]) <= 0) or np.any(asd[:, 1] <= 0)):
         raise ValueError('ASD must have increasing frequencies and positive amplitudes')
+    snr_fmin = max(MINIMUM_FREQUENCY, float(asd[0, 0]))
+    snr_fmax = min(fs/2, float(asd[-1, 0]))
+    if snr_fmin >= snr_fmax:
+        raise ValueError('ASD has no overlap with the SNR band')
+    snr_network = build_snr_network(snr_fmin, snr_fmax)
     with np.load(source, allow_pickle=False) as data:
         events = {k: np.asarray(data[k], dtype=float) for k in FIELDS}
         labels = {k: float(data[k]) for k in data.files if k.startswith('true_')}
@@ -103,16 +133,20 @@ def run_population(population, provenance=None):
                      psi=e['psi'], phase=e['phi_c'], geocent_time=epoch + e['tc'],
                      ra=e['ra'], dec=e['dec'], theta_jn=e['iota'], tilt_1=0., tilt_2=0.,
                      phi_12=0., phi_jl=0.)
-            pol = generator.frequency_domain_strain(p)
-            signals = {}
-            for ifo in ifos:
-                response = ifo.get_detector_response(pol, p)
-                signals[ifo.name] = TimeSeries(np.fft.irfft(response, n=n) * fs,
-                    sample_rate=fs, t0=epoch, channel=f'{ifo.name}:TEST_INJ', unit='strain')
-                row[f'snr_{ifo.name}'] = optimal_snr(signals[ifo.name], asd, MINIMUM_FREQUENCY)
-            row['snr_network'] = float(np.hypot(row['snr_H1'], row['snr_L1']))
+            row.update(frequency_domain_snrs(snr_network, p))
             row['status'] = 'ok'
-            if best is None or row['snr_network'] > best['snr_network']:
+            if row['snr_network'] > MAX_NETWORK_SNR:
+                row['status'] = 'excluded: above maximum network SNR'
+            elif best is None or row['snr_network'] > best['snr_network']:
+                pol = generator.frequency_domain_strain(p)
+                signals = {}
+                for ifo in ifos:
+                    response = ifo.get_detector_response(pol, p)
+                    values = np.fft.irfft(response, n=n) * fs
+                    if not np.isfinite(values).all() or not np.any(values):
+                        raise ValueError('Invalid generated detector waveform')
+                    signals[ifo.name] = TimeSeries(values, sample_rate=fs, t0=epoch,
+                                                   channel=f'{ifo.name}:TEST_INJ', unit='strain')
                 best = dict(row, source_parameters=e, injection_parameters=p)
                 best_signals = signals
         except Exception as exc:
@@ -126,7 +160,8 @@ def run_population(population, provenance=None):
         writer.writeheader()
         writer.writerows(rows)
     if best is None:
-        raise RuntimeError(f'No usable event; inspect {out}/event_snrs.csv for generation errors.')
+        raise RuntimeError(f'No usable event with network SNR <= {MAX_NETWORK_SNR}; '
+                           f'inspect {out}/event_snrs.csv for exclusions and generation errors.')
     for d, signal in best_signals.items():
         for category, values in [('signal', signal.value), ('signal_plus_noise', signal.value + noise[d].value)]:
             target = out / category / d
@@ -140,9 +175,11 @@ def run_population(population, provenance=None):
                     noise_files={d: str(p.resolve()) for d, p in paths.items()}, asd_file=str(ASD_FILE.resolve()),
                     duration_seconds=DURATION, sample_rate_hz=fs, start_time=epoch,
                     minimum_frequency=MINIMUM_FREQUENCY, true_hyperparameters=labels,
-                    snr_band_hz=[max(MINIMUM_FREQUENCY, float(asd[0, 0])), min(fs / 2, float(asd[-1, 0]))],
+                    snr_band_hz=[snr_fmin, snr_fmax],
+                    maximum_network_snr=MAX_NETWORK_SNR, snr_frequency_points=SNR_FREQUENCY_POINTS,
+                    selection_rule='largest usable network SNR <= maximum_network_snr',
                     successful_events=sum(r['status'] == 'ok' for r in rows),
-                    snr_definition='optimal SNR from GWpy full-frame boxcar periodogram and supplied ASD')
+                    snr_definition='GWFAST DetNet.SNR frequency-domain integration with supplied ASD; H1+L1')
     metadata['provenance'] = provenance or {}
     # Keep the exact ASD alongside the data so later PE does not depend on
     # the original project's file location or a subsequently edited curve.

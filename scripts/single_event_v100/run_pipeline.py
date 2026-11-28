@@ -24,6 +24,8 @@ EXTRACT_SHORT_EVENT = True
 SHORT_PADDING_SECONDS = 2.0
 SHORT_TAIL_ENERGY_FRACTION = 1e-6
 WAVEFORM_APPROXIMANT = 'IMRPhenomXAS'
+MAX_NETWORK_SNR = 12.0  # Select the largest usable network SNR <= this value.
+SNR_FREQUENCY_POINTS = 1000  # GWFAST frequency integration grid.
 SCRIPTS = Path(__file__).resolve().parents[1]
 ASD_FILE = SCRIPTS / 'O4_mock.txt'
 RUN_ROOT = Path(__file__).resolve().parent / 'runs' / f'{VERSION}_single_event'
@@ -97,6 +99,8 @@ def main():
     select.MINIMUM_FREQUENCY = MINIMUM_FREQUENCY
     select.REFERENCE_FREQUENCY = REFERENCE_FREQUENCY
     select.WAVEFORM_APPROXIMANT = WAVEFORM_APPROXIMANT
+    select.MAX_NETWORK_SNR = MAX_NETWORK_SNR
+    select.SNR_FREQUENCY_POINTS = SNR_FREQUENCY_POINTS
     completed = []
     with np.load(hyper_path, allow_pickle=False) as hyper:
         for population in POPULATION_INDICES:
